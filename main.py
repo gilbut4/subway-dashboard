@@ -9,7 +9,7 @@ import plotly.express as px
 
 
 # ==================================================
-# 1. 페이지 설정
+# 1. 기본 설정
 # ==================================================
 
 st.set_page_config(
@@ -29,59 +29,27 @@ st.caption("서울 지하철 1~9호선 | 월별 이용객 데이터 분석")
 # 2. 공통 함수
 # ==================================================
 
-def find_column(df, candidates):
-    """컬럼명 자동 탐색"""
-
-    def normalize(value):
-        return re.sub(r"[\s_\-]", "", str(value)).lower()
-
-    columns = {
-        normalize(col): col
-        for col in df.columns
-    }
-
-    for candidate in candidates:
-        key = normalize(candidate)
-
-        if key in columns:
-            return columns[key]
-
-    return None
-
-
 def clean_station(value):
-    """역명 뒤 괄호 및 부제 제거"""
-
     if pd.isna(value):
         return ""
 
-    return re.sub(
-        r"\s*\([^)]*\)",
-        "",
-        str(value)
-    ).strip()
+    return re.sub(r"\s*\([^)]*\)", "", str(value)).strip()
 
 
 def clean_number(series):
-    """쉼표가 포함된 숫자를 숫자형으로 변환"""
-
     return pd.to_numeric(
         series.astype(str)
         .str.replace(",", "", regex=False)
+        .str.replace("명", "", regex=False)
         .str.strip(),
         errors="coerce"
     ).fillna(0)
 
 
 def normalize_month(series):
-    """YYYYMM, YYYY-MM, YYYY-MM-DD 날짜 처리"""
+    values = series.astype(str).str.strip()
 
-    values = (
-        series.astype(str)
-        .str.strip()
-        .str.replace(r"\.0$", "", regex=True)
-        .str.replace(".", "-", regex=False)
-    )
+    values = values.str.replace(r"\.0$", "", regex=True)
 
     values = values.str.replace(
         r"^(\d{4})(\d{2})$",
@@ -90,8 +58,8 @@ def normalize_month(series):
     )
 
     values = values.str.replace(
-        r"^(\d{4}-\d{2})-\d{2}$",
-        r"\1",
+        r"^(\d{4})-(\d{2})-\d{2}$",
+        r"\1-\2",
         regex=True
     )
 
@@ -103,23 +71,41 @@ def normalize_month(series):
 
 
 def normalize_line(series):
-    """1~9호선만 추출"""
-
-    values = series.astype(str).str.strip()
-
-    return values.str.extract(
+    return series.astype(str).str.extract(
         r"([1-9])\s*호선",
         expand=False
     )
 
 
+def find_column(df, candidates):
+
+    def normalize(value):
+        return re.sub(
+            r"[\s_\-]",
+            "",
+            str(value)
+        ).lower()
+
+    columns = {
+        normalize(c): c
+        for c in df.columns
+    }
+
+    for candidate in candidates:
+        key = normalize(candidate)
+
+        if key in columns:
+            return columns[key]
+
+    return None
+
+
 # ==================================================
-# 3. CSV 다운로드
+# 3. CSV 다운로드 및 캐시
 # ==================================================
 
-@st.cache_data(ttl=3600, show_spinner=False)
+@st.cache_data(ttl=3600)
 def download_csv(url):
-    """GitHub CSV 다운로드 및 1시간 캐시"""
 
     response = requests.get(
         url,
@@ -131,9 +117,8 @@ def download_csv(url):
     return response.content
 
 
-@st.cache_data(ttl=3600, show_spinner=False)
+@st.cache_data(ttl=3600)
 def read_csv(url):
-    """일반적인 단일 헤더 CSV 읽기"""
 
     content = download_csv(url)
 
@@ -149,44 +134,45 @@ def read_csv(url):
         except UnicodeDecodeError:
             continue
 
-    raise ValueError("CSV 인코딩을 확인할 수 없습니다.")
+    raise ValueError("CSV 인코딩 오류")
 
 
 # ==================================================
 # 4. 유무임 승하차 데이터
 # ==================================================
 
-@st.cache_data(ttl=3600, show_spinner=False)
+@st.cache_data(ttl=3600)
 def load_pay_data():
 
     df = read_csv(PAY_URL)
 
+    # 실제 CSV 컬럼명에 맞춰 탐색
     month_col = find_column(
-        df, ["사용월", "년월", "월"]
+        df, ["사용월"]
     )
 
     line_col = find_column(
-        df, ["호선명", "호선", "노선명"]
+        df, ["호선명"]
     )
 
     station_col = find_column(
-        df, ["역명", "역", "지하철역"]
+        df, ["지하철역", "역명", "역"]
     )
 
     paid_in = find_column(
-        df, ["유임승차", "유료승차"]
-    )
-
-    paid_out = find_column(
-        df, ["유임하차", "유료하차"]
+        df, ["유임승차인원", "유임승차"]
     )
 
     free_in = find_column(
-        df, ["무임승차", "무료승차"]
+        df, ["무임승차인원", "무임승차"]
+    )
+
+    paid_out = find_column(
+        df, ["유임하차인원", "유임하차"]
     )
 
     free_out = find_column(
-        df, ["무임하차", "무료하차"]
+        df, ["무임하차인원", "무임하차"]
     )
 
     required = [
@@ -194,16 +180,16 @@ def load_pay_data():
         line_col,
         station_col,
         paid_in,
-        paid_out,
         free_in,
+        paid_out,
         free_out
     ]
 
-    if any(col is None for col in required):
+    if any(x is None for x in required):
 
         raise ValueError(
-            "유무임 데이터의 컬럼을 찾지 못했습니다.\n"
-            f"실제 컬럼 목록: {df.columns.tolist()}"
+            "유무임 데이터 컬럼을 찾지 못했습니다.\n"
+            f"실제 컬럼: {df.columns.tolist()}"
         )
 
     result = pd.DataFrame({
@@ -216,9 +202,9 @@ def load_pay_data():
 
         "유임승차": clean_number(df[paid_in]),
 
-        "유임하차": clean_number(df[paid_out]),
-
         "무임승차": clean_number(df[free_in]),
+
+        "유임하차": clean_number(df[paid_out]),
 
         "무임하차": clean_number(df[free_out])
 
@@ -233,18 +219,6 @@ def load_pay_data():
         & (result["역"] != "")
     ].copy()
 
-    result["전체승하차"] = (
-        result["유임승차"]
-        + result["유임하차"]
-        + result["무임승차"]
-        + result["무임하차"]
-    )
-
-    result["무임승하차"] = (
-        result["무임승차"]
-        + result["무임하차"]
-    )
-
     return result
 
 
@@ -252,175 +226,191 @@ def load_pay_data():
 # 5. 시간대별 승하차 데이터
 # ==================================================
 
-@st.cache_data(ttl=3600, show_spinner=False)
+@st.cache_data(ttl=3600)
 def load_time_data():
 
     content = download_csv(TIME_URL)
 
-    raw = None
+    df = None
 
-    # 인코딩별 CSV 읽기
+    # CSV 헤더 형식 자동 탐색
     for encoding in ["utf-8-sig", "cp949", "euc-kr"]:
 
         try:
-            raw = pd.read_csv(
+            df = pd.read_csv(
                 BytesIO(content),
-                header=None,
                 encoding=encoding,
                 low_memory=False
             )
-
             break
 
         except UnicodeDecodeError:
             continue
 
-    if raw is None:
+    if df is None:
         raise ValueError("시간대별 CSV를 읽을 수 없습니다.")
 
-    if raw.shape[0] < 3 or raw.shape[1] < 6:
+    # 시간대 컬럼 자동 탐색
+    time_columns = []
+
+    for col in df.columns:
+
+        name = str(col)
+
+        hour = re.search(
+            r"(\d{1,2})\s*시",
+            name
+        )
+
+        direction = re.search(
+            r"(승차|하차)",
+            name
+        )
+
+        if hour and direction:
+
+            time_columns.append({
+                "column": col,
+                "hour": int(hour.group(1)),
+                "direction": direction.group(1)
+            })
+
+    # 단일 헤더에서 찾지 못한 경우 2단 헤더로 재시도
+    if not time_columns:
+
+        for encoding in ["utf-8-sig", "cp949", "euc-kr"]:
+
+            try:
+                df = pd.read_csv(
+                    BytesIO(content),
+                    encoding=encoding,
+                    header=[0, 1],
+                    low_memory=False
+                )
+                break
+
+            except UnicodeDecodeError:
+                continue
+
+        flattened = []
+
+        for col in df.columns:
+
+            if isinstance(col, tuple):
+                name = " ".join(
+                    str(x) for x in col
+                    if str(x) != "nan"
+                )
+            else:
+                name = str(col)
+
+            flattened.append(name)
+
+        df.columns = flattened
+
+        for col in df.columns:
+
+            hour = re.search(
+                r"(\d{1,2})\s*시",
+                str(col)
+            )
+
+            direction = re.search(
+                r"(승차|하차)",
+                str(col)
+            )
+
+            if hour and direction:
+
+                time_columns.append({
+                    "column": col,
+                    "hour": int(hour.group(1)),
+                    "direction": direction.group(1)
+                })
+
+    month_col = find_column(
+        df, ["사용월", "년월"]
+    )
+
+    line_col = find_column(
+        df, ["호선명", "호선"]
+    )
+
+    station_col = find_column(
+        df, ["지하철역", "역명", "역"]
+    )
+
+    if any(
+        x is None
+        for x in [month_col, line_col, station_col]
+    ):
+
         raise ValueError(
-            f"시간대별 CSV 구조가 예상과 다릅니다: {raw.shape}"
+            "시간대별 기본 컬럼을 찾지 못했습니다.\n"
+            f"실제 컬럼: {df.columns.tolist()}"
         )
 
-    # ----------------------------------------------
-    # 2단 헤더 처리
-    # 1행: 시간대
-    # 2행: 승차 / 하차
-    # ----------------------------------------------
+    if not time_columns:
 
-    first_header = raw.iloc[0].fillna("").astype(str)
-    second_header = raw.iloc[1].fillna("").astype(str)
-
-    columns = [
-        "사용월",
-        "호선명",
-        "역ID",
-        "역명"
-    ]
-
-    time_info = []
-    current_hour = None
-
-    for i in range(4, raw.shape[1]):
-
-        first = first_header.iloc[i].strip()
-        second = second_header.iloc[i].strip()
-
-        # 시간대 추출
-        match = re.search(
-            r"(\d{1,2}):",
-            first
-        )
-
-        if match:
-            current_hour = int(match.group(1))
-
-        # 첫 번째 행에 시간대가 비어 있는 경우
-        if current_hour is None:
-            continue
-
-        # 승차 / 하차 구분
-        if second not in ["승차", "하차"]:
-            second = "승차" if (i - 4) % 2 == 0 else "하차"
-
-        column_name = f"{current_hour:02d}시_{second}"
-
-        columns.append(column_name)
-
-        time_info.append({
-            "column": i,
-            "hour": current_hour,
-            "direction": second
-        })
-
-    if not time_info:
         raise ValueError(
-            "시간대별 승차/하차 헤더를 읽지 못했습니다."
+            "시간대 승차/하차 컬럼을 찾지 못했습니다.\n"
+            f"실제 컬럼: {df.columns.tolist()}"
         )
 
-    # 실제 데이터만 추출
-    data = raw.iloc[2:].copy()
+    # 필요한 데이터 구성
+    base = pd.DataFrame({
 
-    data = data.iloc[
-        :,
-        [0, 1, 2, 3] + [x["column"] for x in time_info]
-    ]
+        "월": normalize_month(df[month_col]),
 
-    data.columns = columns
+        "호선": normalize_line(df[line_col]),
 
-    # ----------------------------------------------
-    # 기본 컬럼 정리
-    # ----------------------------------------------
+        "역": df[station_col].apply(clean_station)
 
-    data["월"] = normalize_month(
-        data["사용월"]
+    })
+
+    # 시간대별 데이터 세로 변환
+    records = []
+
+    for item in time_columns:
+
+        records.append(
+            pd.DataFrame({
+
+                "월": base["월"],
+
+                "호선": base["호선"],
+
+                "역": base["역"],
+
+                "시간순서": item["hour"],
+
+                "시간대": f"{item['hour']}시",
+
+                "구분": item["direction"],
+
+                "인원": clean_number(
+                    df[item["column"]]
+                )
+
+            })
+        )
+
+    long_df = pd.concat(
+        records,
+        ignore_index=True
     )
 
-    data["호선"] = normalize_line(
-        data["호선명"]
-    )
-
-    data["역"] = data["역명"].apply(
-        clean_station
-    )
-
-    data = data.dropna(
+    long_df = long_df.dropna(
         subset=["월", "호선"]
     )
 
-    data = data[
-        data["호선"].isin(list("123456789"))
-        & (data["역"] != "")
+    long_df = long_df[
+        long_df["호선"].isin(list("123456789"))
+        & (long_df["역"] != "")
     ].copy()
 
-    # ----------------------------------------------
-    # 시간대별 데이터 세로 변환
-    # ----------------------------------------------
-
-    time_columns = [
-        f"{x['hour']:02d}시_{x['direction']}"
-        for x in time_info
-    ]
-
-    long_data = data.melt(
-        id_vars=["월", "호선", "역"],
-        value_vars=time_columns,
-        var_name="항목",
-        value_name="인원"
-    )
-
-    long_data["시간순서"] = pd.to_numeric(
-        long_data["항목"].str.extract(
-            r"(\d{1,2})시"
-        )[0],
-        errors="coerce"
-    )
-
-    long_data["구분"] = long_data["항목"].str.extract(
-        r"(승차|하차)$"
-    )
-
-    long_data["시간대"] = (
-        long_data["항목"]
-        .str.extract(r"(\d{1,2})시")[0]
-        .astype(str)
-        + "시"
-    )
-
-    long_data["인원"] = clean_number(
-        long_data["인원"]
-    )
-
-    long_data = long_data.dropna(
-        subset=["시간순서", "구분"]
-    )
-
-    # ----------------------------------------------
-    # 승차 / 하차 컬럼으로 분리
-    # ----------------------------------------------
-
-    result = long_data.pivot_table(
+    # 승차 / 하차 분리
+    result = long_df.pivot_table(
         index=[
             "월",
             "호선",
@@ -441,9 +431,7 @@ def load_time_data():
         if col not in result.columns:
             result[col] = 0
 
-    result["시간순서"] = result["시간순서"].astype(int)
-
-    result = result[
+    return result[
         [
             "월",
             "호선",
@@ -455,8 +443,6 @@ def load_time_data():
         ]
     ]
 
-    return result
-
 
 # ==================================================
 # 6. 데이터 로딩
@@ -464,7 +450,7 @@ def load_time_data():
 
 try:
 
-    with st.spinner("🚇 지하철 데이터를 불러오는 중입니다..."):
+    with st.spinner("🚇 데이터를 불러오는 중입니다..."):
 
         pay = load_pay_data()
 
@@ -474,11 +460,9 @@ try:
 
     latest_time = time_data["월"].max()
 
-    if pd.isna(latest_pay):
-        raise ValueError("유무임 데이터의 월 정보가 없습니다.")
+    if pd.isna(latest_pay) or pd.isna(latest_time):
 
-    if pd.isna(latest_time):
-        raise ValueError("시간대별 데이터의 월 정보가 없습니다.")
+        raise ValueError("데이터에 유효한 월 정보가 없습니다.")
 
 except Exception as e:
 
@@ -486,15 +470,11 @@ except Exception as e:
 
     st.exception(e)
 
-    st.info(
-        "Manage app → Logs에서 자세한 오류를 확인할 수 있습니다."
-    )
-
     st.stop()
 
 
 # ==================================================
-# 7. 탭 생성
+# 7. 탭 구성
 # ==================================================
 
 tab1, tab2, tab3 = st.tabs([
@@ -513,7 +493,7 @@ with tab1:
     st.subheader("🏆 무임 승하차 비율 순위")
 
     st.caption(
-        f"최신 데이터: {latest_pay:%Y년 %m월}"
+        f"분석 기준: {latest_pay:%Y년 %m월}"
     )
 
     col1, col2 = st.columns(2)
@@ -522,10 +502,8 @@ with tab1:
 
         top_n = st.slider(
             "상위 몇 개 역을 표시할까요?",
-            min_value=5,
-            max_value=50,
-            value=10,
-            step=5
+            5, 50, 10, 5,
+            key="top_n"
         )
 
     with col2:
@@ -540,8 +518,7 @@ with tab1:
     ].copy()
 
     group_cols = (
-        ["역"]
-        if merge_transfer
+        ["역"] if merge_transfer
         else ["호선", "역"]
     )
 
@@ -579,10 +556,10 @@ with tab1:
         subset=["무임비율"]
     )
 
-    ranking = ranking.sort_values(
-        "무임비율",
-        ascending=False
-    ).head(top_n).copy()
+    ranking = ranking.nlargest(
+        top_n,
+        "무임비율"
+    ).copy()
 
     if merge_transfer:
 
@@ -608,19 +585,17 @@ with tab1:
             f"{ranking['무임비율'].max():.2f}%"
         )
 
-        chart_data = ranking.sort_values(
-            "무임비율"
-        )
-
         fig = px.bar(
-            chart_data,
+            ranking.sort_values("무임비율"),
             x="무임비율",
             y="역 표시",
             orientation="h",
-            text=chart_data["무임비율"].map(
+            text=ranking.sort_values(
+                "무임비율"
+            )["무임비율"].map(
                 lambda x: f"{x:.2f}%"
             ),
-            title="무임 승하차 비율 TOP",
+            title="무임 비율 TOP",
             labels={
                 "무임비율": "무임 비율(%)",
                 "역 표시": "역"
@@ -628,8 +603,7 @@ with tab1:
         )
 
         fig.update_layout(
-            height=max(450, len(ranking) * 38),
-            showlegend=False
+            height=max(450, len(ranking) * 38)
         )
 
         st.plotly_chart(
@@ -637,9 +611,7 @@ with tab1:
             use_container_width=True
         )
 
-        st.markdown("#### 순위 상세 데이터")
-
-        display_df = ranking[
+        display = ranking[
             [
                 "역 표시",
                 "유임승차",
@@ -650,7 +622,7 @@ with tab1:
             ]
         ].copy()
 
-        display_df.columns = [
+        display.columns = [
             "역",
             "유임 승차",
             "유임 하차",
@@ -660,14 +632,14 @@ with tab1:
         ]
 
         st.dataframe(
-            display_df,
+            display,
             use_container_width=True,
             hide_index=True
         )
 
     else:
 
-        st.warning("표시할 데이터가 없습니다.")
+        st.warning("데이터가 없습니다.")
 
 
 # ==================================================
@@ -679,14 +651,14 @@ with tab2:
     st.subheader("⏰ 시간대별 승차·하차 1위")
 
     st.caption(
-        f"최신 데이터: {latest_time:%Y년 %m월}"
+        f"분석 기준: {latest_time:%Y년 %m월}"
     )
 
     df = time_data[
         time_data["월"] == latest_time
     ].copy()
 
-    # 환승역 통합
+    # 환승역 합산
     station_data = df.groupby(
         ["시간순서", "시간대", "역"],
         as_index=False
@@ -704,11 +676,10 @@ with tab2:
     if not hours.empty:
 
         hour_index = st.slider(
-            "분석할 시간대를 선택하세요.",
-            min_value=0,
-            max_value=len(hours) - 1,
-            value=min(8, len(hours) - 1),
-            step=1
+            "분석할 시간대",
+            0,
+            len(hours) - 1,
+            min(8, len(hours) - 1)
         )
 
         selected_hour = hours.iloc[hour_index]
@@ -716,7 +687,7 @@ with tab2:
         selected_data = station_data[
             station_data["시간순서"]
             == selected_hour["시간순서"]
-        ].copy()
+        ]
 
         top_in = selected_data.loc[
             selected_data["승차"].idxmax()
@@ -737,8 +708,8 @@ with tab2:
             st.markdown("#### 🚉 승차 1위")
 
             st.metric(
-                label=top_in["역"],
-                value=f"{top_in['승차']:,.0f}명"
+                top_in["역"],
+                f"{top_in['승차']:,.0f}명"
             )
 
         with col2:
@@ -746,57 +717,47 @@ with tab2:
             st.markdown("#### 🚉 하차 1위")
 
             st.metric(
-                label=top_out["역"],
-                value=f"{top_out['하차']:,.0f}명"
+                top_out["역"],
+                f"{top_out['하차']:,.0f}명"
             )
 
         col1, col2 = st.columns(2)
 
         with col1:
 
-            top10_in = selected_data.nlargest(
-                10,
-                "승차"
+            top10 = selected_data.nlargest(
+                10, "승차"
             ).sort_values("승차")
 
-            fig_in = px.bar(
-                top10_in,
+            fig = px.bar(
+                top10,
                 x="승차",
                 y="역",
                 orientation="h",
-                title="승차 인원 TOP 10",
-                labels={
-                    "승차": "승차 인원(명)",
-                    "역": ""
-                }
+                title="승차 TOP 10"
             )
 
             st.plotly_chart(
-                fig_in,
+                fig,
                 use_container_width=True
             )
 
         with col2:
 
-            top10_out = selected_data.nlargest(
-                10,
-                "하차"
+            top10 = selected_data.nlargest(
+                10, "하차"
             ).sort_values("하차")
 
-            fig_out = px.bar(
-                top10_out,
+            fig = px.bar(
+                top10,
                 x="하차",
                 y="역",
                 orientation="h",
-                title="하차 인원 TOP 10",
-                labels={
-                    "하차": "하차 인원(명)",
-                    "역": ""
-                }
+                title="하차 TOP 10"
             )
 
             st.plotly_chart(
-                fig_out,
+                fig,
                 use_container_width=True
             )
 
@@ -814,33 +775,32 @@ with tab3:
     st.subheader("📈 역별 월간 유동 인구 변화")
 
     st.caption(
-        "승차 인원 + 하차 인원으로 계산한 월별 유동 인구입니다."
+        "승차 인원과 하차 인원을 합산한 월별 유동 인구"
     )
 
-    station_list = sorted(
+    stations = sorted(
         time_data["역"].dropna().unique().tolist()
     )
 
-    if station_list:
+    if stations:
 
         default_index = (
-            station_list.index("강남")
-            if "강남" in station_list
+            stations.index("강남")
+            if "강남" in stations
             else 0
         )
 
         selected_station = st.selectbox(
-            "분석할 역을 선택하세요.",
-            station_list,
+            "분석할 역 선택",
+            stations,
             index=default_index
         )
 
-        station_month = time_data[
+        station_data = time_data[
             time_data["역"] == selected_station
         ].copy()
 
-        # 노선별 환승역 합산
-        station_month = station_month.groupby(
+        station_month = station_data.groupby(
             "월",
             as_index=False
         )[["승차", "하차"]].sum()
@@ -854,7 +814,6 @@ with tab3:
             "월"
         )
 
-        # 최근 10년 범위
         last_month = station_month["월"].max()
 
         start_month = (
@@ -884,13 +843,12 @@ with tab3:
                 station_month["월"].max().strftime("%Y-%m")
             )
 
-            # 월별 유동 인구
             fig = px.line(
                 station_month,
                 x="월",
                 y="유동인구",
                 markers=True,
-                title=f"{selected_station}역 월별 유동 인구 변화",
+                title=f"{selected_station}역 월별 유동 인구",
                 labels={
                     "월": "연월",
                     "유동인구": "유동 인구(명)"
@@ -898,9 +856,7 @@ with tab3:
             )
 
             fig.update_layout(
-                hovermode="x unified",
-                xaxis_title="연월",
-                yaxis_title="유동 인구(명)"
+                hovermode="x unified"
             )
 
             st.plotly_chart(
@@ -908,18 +864,12 @@ with tab3:
                 use_container_width=True
             )
 
-            # 승차와 하차 비교
             fig2 = px.line(
                 station_month,
                 x="월",
                 y=["승차", "하차"],
                 markers=True,
-                title=f"{selected_station}역 승차·하차 비교",
-                labels={
-                    "월": "연월",
-                    "value": "인원(명)",
-                    "variable": "구분"
-                }
+                title="월별 승차·하차 비교"
             )
 
             fig2.update_layout(
@@ -931,15 +881,13 @@ with tab3:
                 use_container_width=True
             )
 
-            st.markdown("#### 월별 상세 데이터")
+            display = station_month.copy()
 
-            display_month = station_month.copy()
-
-            display_month["월"] = (
-                display_month["월"].dt.strftime("%Y-%m")
+            display["월"] = (
+                display["월"].dt.strftime("%Y-%m")
             )
 
-            display_month.columns = [
+            display.columns = [
                 "월",
                 "승차 인원",
                 "하차 인원",
@@ -947,7 +895,7 @@ with tab3:
             ]
 
             st.dataframe(
-                display_month,
+                display,
                 use_container_width=True,
                 hide_index=True
             )
@@ -958,7 +906,7 @@ with tab3:
 
     else:
 
-        st.warning("분석할 역이 없습니다.")
+        st.warning("역 데이터가 없습니다.")
 
 
 # ==================================================
@@ -969,6 +917,6 @@ st.divider()
 
 st.caption(
     "데이터 출처: greatsong/modudata GitHub | "
-    "분석 대상: 서울 지하철 1~9호선 | "
-    "캐시 유효기간: 1시간"
+    "서울 지하철 1~9호선 | "
+    "데이터 캐시: 1시간"
 )
